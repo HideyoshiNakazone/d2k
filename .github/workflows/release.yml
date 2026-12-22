@@ -13,7 +13,7 @@ permissions:
   id-token: write
 
 env:
-  REGISTRY: portainer
+  REGISTRY: ghcr.io/hideyoshinakazone
   IMAGE_NAME: d2k
 
 jobs:
@@ -64,7 +64,7 @@ jobs:
         run: |
           gh release create \
             "$VERSION" \
-            --repo portainer/d2k \
+            --repo "$GITHUB_REPOSITORY" \
             --title "$VERSION" \
             --target develop \
             --prerelease \
@@ -76,7 +76,10 @@ jobs:
   publish-images:
     name: publish-images
     runs-on: ubuntu-latest
-    environment: portainer
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
     needs: [create-release]
     steps:
       - name: "[preparation] checkout the current branch"
@@ -91,8 +94,9 @@ jobs:
       - name: "[preparation] log in to registry"
         uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4.0.0
         with:
-          username: ${{ secrets.DOCKER_HUB_USERNAME }}
-          password: ${{ secrets.DOCKER_HUB_PASSWORD }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: "[execution] build and push multi-arch image"
         uses: docker/build-push-action@d08e5c354a6adb9ed34480a06d141179aa583294 # v7.0.0

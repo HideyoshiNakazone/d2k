@@ -13,6 +13,7 @@ permissions:
   id-token: write
 
 env:
+  REGISTRY: ghcr.io/hideyoshinakazone
   IMAGE_NAME: d2k
 
 jobs:
@@ -66,9 +67,10 @@ jobs:
   build:
     name: build
     runs-on: ubuntu-latest
-    environment:
-      name: portainerci
-      deployment: false
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
     needs: [tag, test]
     steps:
       - name: "[preparation] checkout the current branch"
@@ -128,8 +130,9 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4.0.0
         with:
-          username: ${{ secrets.DOCKER_HUB_USERNAME }}
-          password: ${{ secrets.DOCKER_HUB_PASSWORD }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: "[execution] build and push multi-arch image"
         if: github.event_name != 'pull_request'
@@ -138,6 +141,6 @@ jobs:
           push: true
           platforms: linux/amd64,linux/arm64
           build-args: VERSION=${{ github.sha }}
-          tags: portainerci/${{ env.IMAGE_NAME }}:${{ needs.tag.outputs.value }}
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.tag.outputs.value }}
           sbom: true
           provenance: mode=max

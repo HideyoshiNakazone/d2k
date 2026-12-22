@@ -47,7 +47,9 @@ jobs:
   update-latest:
     name: update-latest
     runs-on: ubuntu-latest
-    environment: portainer
+    permissions:
+      contents: read
+      packages: write
     needs: [check-promotion]
     if: needs.check-promotion.outputs.skip != 'true'
     steps:
@@ -69,13 +71,14 @@ jobs:
       - name: "[preparation] log in to registry"
         uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4.0.0
         with:
-          username: ${{ secrets.DOCKER_HUB_USERNAME }}
-          password: ${{ secrets.DOCKER_HUB_PASSWORD }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: "[execution] update :latest manifest"
         env:
           VERSION: ${{ steps.version.outputs.value }}
         run: |
           docker buildx imagetools create \
-            --tag portainer/d2k:latest \
-            "portainer/d2k:$VERSION"
+            --tag ghcr.io/hideyoshinakazone/d2k:latest \
+            "ghcr.io/hideyoshinakazone/d2k:$VERSION"
