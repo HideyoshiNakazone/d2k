@@ -441,7 +441,7 @@ Kubernetes namespace
 
 `go test ./...` runs the unit and contract tests; the contract tests check every JSON response against the 1.52 specification. `test/e2e` holds the end-to-end suites, which run d2k on a kind cluster and drive it with the Docker CLI, Docker Compose and Portainer: see [test/e2e/README.md](test/e2e/README.md).
 
-Each release publishes a versioned image (`portainer/d2k:<version>`) and a GitHub pre-release. `portainer/d2k:latest` moves to that image only when the release is promoted to GitHub's latest release, so pin a version in your manifests.
+Each release publishes a versioned image (`ghcr.io/hideyoshinakazone/d2k:<version>`) and a GitHub pre-release. `ghcr.io/hideyoshinakazone/d2k:latest` moves to that image only when the release is promoted to GitHub's latest release, so pin a version in your manifests.
 
 ---
 
