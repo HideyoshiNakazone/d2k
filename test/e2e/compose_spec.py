@@ -114,8 +114,8 @@ CASES = [
     case("restart.on_failure_max", PARTIAL, "See `restart`.", "restart: on-failure:3", warns("maximum retry count 3 ignored")),
     case("restart.unless_stopped", YES, "See `restart`.", "restart: unless-stopped",
          ok(lambda d: d[0]["metadata"]["annotations"]["d2k.portainer.io/restart-policy"] == "unless-stopped")),
-    case("post_start", PARTIAL, "Run with exec once the container runs. Hooks with a `user`, `working_dir`, "
-         "`environment` or `privileged` fail: Kubernetes exec runs as the container's process does.",
+    case("post_start", PARTIAL, "Run with exec once the container runs. Hooks with a `user` or `privileged` "
+         "fail: Kubernetes exec runs as the container's user, with its privileges.",
          "post_start: [{command: [touch, /tmp/x]}]", ok()),
     case("post_start.user", PARTIAL, "See `post_start`.", "post_start: [{command: [touch, /tmp/x], user: root}]",
          fails("exec with a custom user is not supported")),

@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -267,6 +268,40 @@ func (h *Handler) PutArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+// GetArchive handles GET and HEAD /containers/{id}/archive: it returns a tar
+// archive of the path in the container and, in a header, the path's stat,
+// which is all of HEAD's answer.
+func (h *Handler) GetArchive(w http.ResponseWriter, r *http.Request) {
+	src := r.URL.Query().Get("path")
+	if src == "" {
+		httputils.WriteErrorFrom(w, errdefs.InvalidParameter(errors.New("path is required")))
+		return
+	}
+	archive, stat, err := h.adapter.CopyFromContainer(r.Context(), r.PathValue("id"), src)
+	if err != nil {
+		log.Error().Str("context", "ContainersAPI").Str("id", r.PathValue("id")).Err(err).Msg("CopyFromContainer failed")
+		httputils.WriteErrorFrom(w, err)
+		return
+	}
+	defer func() { _ = archive.Close() }()
+	header, err := json.Marshal(stat)
+	if err != nil {
+		httputils.WriteErrorFrom(w, err)
+		return
+	}
+	w.Header().Set("X-Docker-Container-Path-Stat", base64.StdEncoding.EncodeToString(header))
+	w.Header().Set("Content-Type", "application/x-tar")
+	if r.Method == http.MethodHead {
+		return
+	}
+	if _, err := io.Copy(w, archive); err != nil {
+		log.Error().Str("context", "ContainersAPI").Str("id", r.PathValue("id")).Err(err).Msg("CopyFromContainer failed")
+		// The status is sent: cut the response, so that the client doesn't
+		// take a partial archive for a whole one.
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // Wait handles POST /containers/{id}/wait: it answers when the container

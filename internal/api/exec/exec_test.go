@@ -19,8 +19,6 @@ func TestCreateRejectsWhatKubernetesExecCannotDo(t *testing.T) {
 	h := NewHandler(nil) // rejected before the container is looked up
 	for _, body := range []string{
 		`{"Cmd":["sh"],"User":"root"}`,
-		`{"Cmd":["sh"],"WorkingDir":"/tmp"}`,
-		`{"Cmd":["sh"],"Env":["A=1"]}`,
 		`{"Cmd":["sh"],"Privileged":true}`,
 		`{"Cmd":[]}`,
 	} {

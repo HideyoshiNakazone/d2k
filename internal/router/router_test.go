@@ -81,3 +81,23 @@ func TestPutArchive(t *testing.T) {
 		t.Errorf("put archive without a path = %d, want 400", rec.Code)
 	}
 }
+
+// A container that isn't running has no filesystem to read: Docker clients
+// must get an error, and HEAD must reach the same handler as GET.
+func TestGetArchiveRefuses(t *testing.T) {
+	h, _ := newTestRouter()
+	if rec := do(t, h, "POST", "/containers/create?name=web", `{"Image":"nginx"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body)
+	}
+	for _, method := range []string{"GET", "HEAD"} {
+		for path, want := range map[string]int{
+			"/containers/web/archive?path=/etc":  http.StatusConflict,
+			"/containers/web/archive":            http.StatusBadRequest,
+			"/containers/nope/archive?path=/etc": http.StatusNotFound,
+		} {
+			if rec := do(t, h, method, path, ""); rec.Code != want {
+				t.Errorf("%s %s = %d %s, want %d", method, path, rec.Code, rec.Body, want)
+			}
+		}
+	}
+}

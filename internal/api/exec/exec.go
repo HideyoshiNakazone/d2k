@@ -74,17 +74,11 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		httputils.WriteErrorFrom(w, errdefs.InvalidParameter(errors.New("no exec command specified")))
 		return
 	}
-	// Kubernetes runs exec processes as the container's user, in its working
-	// directory and environment: refuse rather than run them differently.
+	// Kubernetes runs exec processes as the container's user, with its
+	// privileges: refuse rather than run them differently.
 	var unsupported []string
 	if req.User != "" {
 		unsupported = append(unsupported, "user")
-	}
-	if req.WorkingDir != "" {
-		unsupported = append(unsupported, "working directory")
-	}
-	if len(req.Env) > 0 {
-		unsupported = append(unsupported, "environment variables")
 	}
 	if req.Privileged {
 		unsupported = append(unsupported, "privileged mode")
@@ -113,6 +107,8 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		opts: adapter.ExecOptions{
 			Name:         ctr.ID,
 			Cmd:          req.Cmd,
+			Env:          req.Env,
+			WorkingDir:   req.WorkingDir,
 			AttachStdin:  req.AttachStdin,
 			AttachStdout: req.AttachStdout,
 			AttachStderr: req.AttachStderr,

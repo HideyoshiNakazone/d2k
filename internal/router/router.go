@@ -57,6 +57,7 @@ func New(a *adapter.KubernetesDockerAdapter, namespace string, swarmMode bool) h
 	mux.HandleFunc("GET /exec/{id}/json", e.Inspect)
 	mux.HandleFunc("DELETE /containers/", c.Remove)
 	mux.HandleFunc("PUT /containers/{id}/archive", c.PutArchive)
+	mux.HandleFunc("GET /containers/{id}/archive", c.GetArchive)
 	mux.HandleFunc("GET /containers/", c.DispatchGet) // /containers/{id}/json|logs
 
 	// Images

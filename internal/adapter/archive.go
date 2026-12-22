@@ -3,6 +3,7 @@ package adapter
 import (
 	"archive/tar"
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -13,7 +14,9 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/moby/moby/api/types/container"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -33,11 +36,12 @@ var errCopiedTooLarge = errdefs.InvalidParameter(fmt.Errorf("files copied into a
 // copiedFilesVolume is the pod volume of a container's copied files.
 const copiedFilesVolume = "copied-files"
 
-// CopyToContainer writes the regular files of a tar archive into a container
-// that has not been started, at their paths under dir, as `docker cp` and
-// compose (for secrets and configs) do. The files are kept in a Secret owned
-// by the container's Deployment and mounted read-only at their paths, with
-// their modes; their owners are not kept.
+// CopyToContainer writes a tar archive into a container under dir, as
+// `docker cp` and compose (for secrets and configs) do. A running container
+// extracts it (extractInContainer). Before that, only regular files can be
+// copied: they are kept in a Secret owned by the container's Deployment and
+// mounted read-only at their paths, with their modes; their owners are not
+// kept.
 func (a *KubernetesDockerAdapter) CopyToContainer(ctx context.Context, nameOrID, dir string, archive io.Reader) error {
 	name, err := a.resolveDeploymentName(ctx, nameOrID)
 	if err != nil {
@@ -56,7 +60,7 @@ func (a *KubernetesDockerAdapter) CopyToContainer(ctx context.Context, nameOrID,
 		started = slices.ContainsFunc(pods.Items, func(p corev1.Pod) bool { return p.DeletionTimestamp == nil && !podEnded(p) })
 	}
 	if started {
-		return errdefs.NotImplemented(errors.New("copying files into a started container is not supported by d2k: copy them before starting it"))
+		return a.extractInContainer(ctx, nameOrID, dir, archive)
 	}
 
 	files, err := readArchive(dir, archive)
@@ -99,16 +103,9 @@ func (f copiedFile) key() string {
 // gzip-compressed, as the Engine API allows. Directories are implied by the
 // files' paths; other entries cannot be stored in a Secret.
 func readArchive(dir string, archive io.Reader) ([]copiedFile, error) {
-	r := bufio.NewReader(archive)
-	if magic, _ := r.Peek(2); len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
-		gz, err := gzip.NewReader(r)
-		if err != nil {
-			return nil, errdefs.InvalidParameter(fmt.Errorf("invalid archive: %w", err))
-		}
-		defer func() { _ = gz.Close() }()
-		archive = gz
-	} else {
-		archive = r
+	archive, err := decompressed(archive)
+	if err != nil {
+		return nil, err
 	}
 
 	dir = path.Clean("/" + dir)
@@ -145,6 +142,20 @@ func readArchive(dir string, archive io.Reader) ([]copiedFile, error) {
 		}
 		files = append(files, copiedFile{target: target, mode: int32(h.Mode & 0o777), content: content})
 	}
+}
+
+// decompressed returns the tar stream of an archive, which may be
+// gzip-compressed, as the Engine API allows.
+func decompressed(archive io.Reader) (io.Reader, error) {
+	r := bufio.NewReader(archive)
+	if magic, _ := r.Peek(2); len(magic) != 2 || magic[0] != 0x1f || magic[1] != 0x8b {
+		return r, nil
+	}
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return nil, errdefs.InvalidParameter(fmt.Errorf("invalid archive: %w", err))
+	}
+	return gz, nil
 }
 
 // storeCopiedFiles adds files to the Secret of the container's copied files.
@@ -222,4 +233,198 @@ func mountCopiedFiles(pod *corev1.PodSpec, secret string, files []copiedFile) {
 			c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: copiedFilesVolume, MountPath: f.target, SubPath: f.key(), ReadOnly: true})
 		}
 	}
+}
+
+// extractInContainer extracts a tar archive under dir with the tar of the
+// running container, as `kubectl cp` does. The files belong to this run of
+// the container: outside its volumes, they are lost with its pod.
+func (a *KubernetesDockerAdapter) extractInContainer(ctx context.Context, nameOrID, dir string, archive io.Reader) error {
+	dir = path.Clean("/" + dir)
+	pr, pw := io.Pipe()
+	normalized := make(chan error, 1)
+	go func() {
+		err := normalizeArchive(pw, archive)
+		_ = pw.CloseWithError(err)
+		normalized <- err
+	}()
+
+	err := a.runTar(ctx, nameOrID, dir, []string{"-xpf", "-", "-C", dir}, pr, nil)
+	_ = pr.Close()
+	// Wait: archive is a request's body, not to be read once it is answered.
+	// tar sees an invalid archive only as one cut short, so that error wins.
+	if invalid := <-normalized; errdefs.IsInvalidParameter(invalid) {
+		return invalid
+	}
+	return err
+}
+
+// normalizeArchive rewrites a tar archive so that both GNU and busybox tar
+// extract it as Docker does: in the GNU format, as busybox ignores the long
+// names of PAX archives, and without user and group names, which tar would
+// prefer to the numeric owners.
+func normalizeArchive(w io.Writer, archive io.Reader) error {
+	archive, err := decompressed(archive)
+	if err != nil {
+		return err
+	}
+	tr, tw := tar.NewReader(archive), tar.NewWriter(w)
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return tw.Close()
+		}
+		if err != nil {
+			return errdefs.InvalidParameter(fmt.Errorf("invalid archive: %w", err))
+		}
+		if h.Typeflag == tar.TypeXGlobalHeader {
+			continue
+		}
+		name, err := archivePath(h.Name)
+		if err != nil {
+			return err
+		}
+		if name == "." {
+			// The destination itself, whose mode and owner Docker keeps.
+			continue
+		}
+		out := &tar.Header{
+			Format: tar.FormatGNU, Typeflag: h.Typeflag, Name: name, Linkname: h.Linkname,
+			Size: h.Size, Mode: h.Mode, Uid: h.Uid, Gid: h.Gid, ModTime: h.ModTime,
+			Devmajor: h.Devmajor, Devminor: h.Devminor,
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			out.Name += "/"
+		case tar.TypeLink:
+			if out.Linkname, err = archivePath(h.Linkname); err != nil {
+				return err
+			}
+		case tar.TypeGNUSparse:
+			// The reader fills the holes in.
+			out.Typeflag = tar.TypeReg
+		}
+		if err := tw.WriteHeader(out); err != nil {
+			return errOrInvalid(err)
+		}
+		if _, err := io.Copy(tw, tr); err != nil {
+			return errOrInvalid(err)
+		}
+	}
+}
+
+// errOrInvalid marks err as an invalid archive, unless tar stopped reading:
+// its own error says why.
+func errOrInvalid(err error) error {
+	if errors.Is(err, io.ErrClosedPipe) {
+		return err
+	}
+	return errdefs.InvalidParameter(fmt.Errorf("invalid archive: %w", err))
+}
+
+// archivePath returns the path of an archive's entry relative to the
+// archive's root, which it may not leave.
+func archivePath(name string) (string, error) {
+	clean := path.Clean(strings.TrimLeft(name, "/"))
+	if clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", errdefs.InvalidParameter(fmt.Errorf("invalid archive: %q is outside the destination", name))
+	}
+	return clean, nil
+}
+
+// CopyFromContainer returns a tar archive of a path of a running container,
+// and the path's stat, as `docker cp` out of a container needs. It runs the
+// container's own tar. The caller must close the archive, whose Read fails if
+// the copy does.
+func (a *KubernetesDockerAdapter) CopyFromContainer(ctx context.Context, nameOrID, src string) (io.ReadCloser, container.PathStat, error) {
+	clean := path.Clean("/" + src)
+	dir, base := path.Split(clean)
+	operand := base
+	switch {
+	case clean == "/", src == ".", strings.HasSuffix(src, "/."):
+		dir, base, operand = clean, ".", "."
+	case strings.HasSuffix(src, "/"):
+		// Follows a symlink to a directory, and fails on a file.
+		operand += "/"
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	pr, pw := io.Pipe()
+	go func() {
+		_ = pw.CloseWithError(a.runTar(ctx, nameOrID, clean, []string{"-cf", "-", "-C", dir, "--", operand}, nil, pw))
+	}()
+	archive := &containerArchive{pipe: pr, cancel: cancel}
+
+	// The first entry is the path itself: its header is the stat, and is
+	// replayed to the caller.
+	var head bytes.Buffer
+	h, err := tar.NewReader(io.TeeReader(pr, &head)).Next()
+	if err != nil {
+		// tar may end an empty archive before it reports why it is empty.
+		if _, copyErr := io.Copy(io.Discard, pr); copyErr != nil {
+			err = copyErr
+		}
+		_ = archive.Close()
+		if errdefs.IsConflict(err) {
+			err = fmt.Errorf("%w: d2k copies files out of running containers only", err)
+		}
+		return nil, container.PathStat{}, err
+	}
+	archive.Reader = io.MultiReader(&head, pr)
+	return archive, container.PathStat{
+		Name: base, Size: h.Size, Mode: h.FileInfo().Mode(), Mtime: h.ModTime.UTC().Truncate(time.Second), LinkTarget: h.Linkname,
+	}, nil
+}
+
+// containerArchive is an archive the container's tar is writing. Closing it
+// stops the copy.
+type containerArchive struct {
+	io.Reader
+	pipe   *io.PipeReader
+	cancel context.CancelFunc
+}
+
+func (c *containerArchive) Close() error {
+	c.cancel()
+	return c.pipe.Close()
+}
+
+// runTar runs the container's tar and translates its failures: target is the
+// path of the container they are about.
+func (a *KubernetesDockerAdapter) runTar(ctx context.Context, nameOrID, target string, args []string, stdin io.Reader, stdout io.Writer) error {
+	var stderr limitedBuffer
+	code, err := a.ExecContainer(ctx, ExecOptions{Name: nameOrID, Cmd: append([]string{"tar"}, args...)}, ExecStreams{Stdin: stdin, Stdout: stdout, Stderr: &stderr})
+	if err != nil && strings.Contains(err.Error(), "executable file not found") || code == 127 {
+		return errdefs.NotImplemented(fmt.Errorf("container %s has no tar in its image: d2k needs it to copy files to or from a running container", nameOrID))
+	}
+	if err != nil {
+		return err
+	}
+	if code == 0 {
+		return nil
+	}
+
+	msg := strings.TrimSpace(stderr.buf.String())
+	lower := strings.ToLower(msg)
+	switch {
+	case code == 1 && strings.Contains(lower, "file changed as we read it"):
+		// GNU tar's archive is complete.
+		return nil
+	case strings.Contains(lower, "not a directory"):
+		return errdefs.InvalidParameter(fmt.Errorf("%s: not a directory", target))
+	case strings.Contains(lower, "no such file or directory"):
+		return errdefs.NotFound(fmt.Errorf("could not find the file %s in container %s", target, nameOrID))
+	case strings.Contains(lower, "permission denied"), strings.Contains(lower, "read-only file system"):
+		return errdefs.Forbidden(fmt.Errorf("unable to copy %s: %s", target, msg))
+	}
+	return fmt.Errorf("unable to copy %s: tar exited with code %d: %s", target, code, msg)
+}
+
+// limitedBuffer keeps the first 4 KiB written to it.
+type limitedBuffer struct{ buf bytes.Buffer }
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if room := 4096 - b.buf.Len(); room > 0 {
+		_, _ = b.buf.Write(p[:min(room, len(p))])
+	}
+	return len(p), nil
 }

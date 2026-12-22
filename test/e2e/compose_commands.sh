@@ -153,8 +153,8 @@ check "logs -f (follow, then stop)" bash -c '
 
 echo "== exec =="
 check "exec -T" bash -c 'compose exec -T web ls / >/dev/null'
-check "exec -w (refused by design)" bash -c '! compose exec -T -w /tmp web pwd'
-check "exec -e (refused by design)" bash -c '! compose exec -T -e FOO=bar web env'
+check "exec -w" bash -c '[ "$(compose exec -T -w /tmp web pwd)" = /tmp ]'
+check "exec -e" bash -c 'compose exec -T -e FOO=bar web env | grep -qx FOO=bar'
 check "exec -u (refused by design)" bash -c '! compose exec -T -u 1000 web id'
 
 echo "== run =="
@@ -206,10 +206,10 @@ check "create" compose create web
 check "up -d (recreated service back up)" compose up -d
 
 echo "== cp/top/port =="
-check "cp into a started container refused (documented)" bash -c '
+check "cp into a started container" bash -c '
   echo x >"$WORKDIR/x.txt"
-  ! compose cp "$WORKDIR/x.txt" web:/tmp/x.txt'
-check "cp from a container refused (documented, GET archive 501)" bash -c '! compose cp web:/etc/hostname "$WORKDIR/hostname.out"'
+  compose cp "$WORKDIR/x.txt" web:/tmp/x.txt && [ "$(compose exec -T web cat /tmp/x.txt)" = x ]'
+check "cp from a container" bash -c 'compose cp web:/tmp/x.txt "$WORKDIR/x.out" && diff "$WORKDIR/x.txt" "$WORKDIR/x.out"'
 check "top (documented 501)" bash -c '! compose top'
 sleep 2  # settle past D2K-060's post-(re)start listing gap; see the restart section above
 check "port" bash -c '[ "$(compose port web 80)" = "0.0.0.0:8080" ]'

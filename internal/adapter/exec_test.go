@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -42,12 +43,23 @@ func (c execCoreV1) RESTClient() rest.Interface { return c.rest }
 func newExecAdapter(t *testing.T) (*KubernetesDockerAdapter, *fake.Clientset, func() []string) {
 	var mu sync.Mutex
 	var paths []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	a, client := newExecAdapterFor(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		paths = append(paths, r.URL.Path)
 		mu.Unlock()
 		http.Error(w, "recorded", http.StatusForbidden)
-	}))
+	})
+	return a, client, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), paths...)
+	}
+}
+
+// newExecAdapterFor returns an adapter whose exec and attach requests are
+// served by handler.
+func newExecAdapterFor(t *testing.T, handler http.HandlerFunc) (*KubernetesDockerAdapter, *fake.Clientset) {
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	cfg := &rest.Config{Host: srv.URL, APIPath: "/api", ContentConfig: rest.ContentConfig{
 		GroupVersion: &corev1.SchemeGroupVersion, NegotiatedSerializer: scheme.Codecs.WithoutConversion(),
@@ -60,11 +72,7 @@ func newExecAdapter(t *testing.T) (*KubernetesDockerAdapter, *fake.Clientset, fu
 	var k kubernetes.Interface = execClient{client, rc}
 	a := NewWithClient(k, "d2k")
 	a.restConfig = cfg
-	return a, client, func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]string(nil), paths...)
-	}
+	return a, client
 }
 
 // When Kubernetes replaces a container's pod (deleted by hand, drained,
@@ -123,5 +131,36 @@ func TestExecDuringPodReplacementRunsInTheNewPod(t *testing.T) {
 	}
 	if p := posted(); len(p) != 1 || !strings.HasSuffix(p[0], "/pods/web-new/exec") {
 		t.Fatalf("exec requests = %v, want one to web-new", p)
+	}
+}
+
+// Kubernetes exec has no environment or working directory: the container's
+// env and sh set them.
+func TestExecEnvAndWorkingDir(t *testing.T) {
+	a := newLocalExecAdapter(t)
+	dir := t.TempDir()
+	t.Setenv("D2K_TEST_INHERITED", "yes")
+	for name, tt := range map[string]struct {
+		opts ExecOptions
+		want string
+		code int
+	}{
+		"as the container runs": {ExecOptions{Cmd: []string{"sh", "-c", "echo $D2K_TEST_INHERITED"}}, "yes\n", 0},
+		"a working directory":   {ExecOptions{WorkingDir: dir, Cmd: []string{"pwd"}}, dir + "\n", 0},
+		"a value kept verbatim": {ExecOptions{WorkingDir: dir, Env: []string{"A=b c=$HOME\n'\""}, Cmd: []string{"printenv", "A"}}, "b c=$HOME\n'\"\n", 0},
+		"a name no shell takes": {ExecOptions{WorkingDir: dir, Env: []string{"INPUT_NODE-VERSION=24"}, Cmd: []string{"printenv", "INPUT_NODE-VERSION"}}, "24\n", 0},
+		"a removed variable":    {ExecOptions{Env: []string{"D2K_TEST_INHERITED"}, Cmd: []string{"printenv", "D2K_TEST_INHERITED"}}, "", 1},
+		"arguments verbatim":    {ExecOptions{WorkingDir: dir, Env: []string{"A=1"}, Cmd: []string{"printf", "%s|", "a b", "", "$A", "-x"}}, "a b||$A|-x|", 0},
+		"the exit code":         {ExecOptions{WorkingDir: dir, Env: []string{"A=1"}, Cmd: []string{"sh", "-c", "exit 42"}}, "", 42},
+		"a missing directory":   {ExecOptions{WorkingDir: dir + "/nope", Cmd: []string{"pwd"}}, "", 126},
+		"a missing command":     {ExecOptions{Env: []string{"A=1"}, Cmd: []string{"d2k-no-such-command"}}, "", 127},
+		"a command with an =":   {ExecOptions{Env: []string{"A=1"}, Cmd: []string{"d2k-no=such"}}, "", 127},
+	} {
+		tt.opts.Name = "web"
+		var out bytes.Buffer
+		code, err := a.ExecContainer(context.Background(), tt.opts, ExecStreams{Stdout: &out, Stderr: io.Discard})
+		if err != nil || code != tt.code || out.String() != tt.want {
+			t.Errorf("%s: exec = %q, code %d, %v; want %q, code %d", name, out.String(), code, err, tt.want, tt.code)
+		}
 	}
 }

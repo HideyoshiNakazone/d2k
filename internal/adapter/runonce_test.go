@@ -1,7 +1,6 @@
 package adapter
 
 import (
-	"archive/tar"
 	"context"
 	"strings"
 	"testing"
@@ -127,12 +126,6 @@ func TestRunOnceContainer(t *testing.T) {
 	}
 	if p := podOf(t, a, "retry"); p.Spec.RestartPolicy != corev1.RestartPolicyOnFailure {
 		t.Errorf("on-failure pod restart policy = %q", p.Spec.RestartPolicy)
-	}
-
-	// Files cannot be copied into the running pod.
-	setStatus(t, a, podOf(t, a, "retry"), corev1.PodRunning, corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}})
-	if err := a.CopyToContainer(ctx, "retry", "/", archive(t, file{name: "/x", content: "x", kind: tar.TypeReg})); !errdefs.IsNotImplemented(err) {
-		t.Errorf("copy into a running pod = %v, want not implemented", err)
 	}
 }
 

@@ -43,7 +43,7 @@ works, or `docker compose up` warns or fails. None is dropped silently.
 | `restart.no` | Supported | See `restart`. |
 | `restart.on_failure_max` | Partial | See `restart`. |
 | `restart.unless_stopped` | Supported | See `restart`. |
-| `post_start` | Partial | Run with exec once the container runs. Hooks with a `user`, `working_dir`, `environment` or `privileged` fail: Kubernetes exec runs as the container's process does. |
+| `post_start` | Partial | Run with exec once the container runs. Hooks with a `user` or `privileged` fail: Kubernetes exec runs as the container's user, with its privileges. |
 | `post_start.user` | Partial | See `post_start`. |
 | `pre_start` | Not supported | Not yet in a compose release. |
 | `pre_stop` | Partial | Run with exec before the container stops; same limits as `post_start`. |

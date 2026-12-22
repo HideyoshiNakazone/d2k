@@ -142,7 +142,7 @@ container_cases() {
   docker rm -f e2ec-logsf >/dev/null 2>&1
 
   # exec: -it -d -e -w
-  known "exec always runs as the container's own user/workdir/env (like -u, see README)" "exec -e -w override the environment and working directory" bash -c '[ "$(docker exec -e Y=2 -w /tmp e2ec-ps1 sh -c "pwd; echo \$Y")" = "$(printf "/tmp\n2")" ]'
+  check "exec -e -w override the environment and working directory" bash -c '[ "$(docker exec -e Y=2 -w /tmp e2ec-ps1 sh -c "pwd; echo \$Y")" = "$(printf "/tmp\n2")" ]'
   check "exec -d returns immediately and the command still runs" bash -c '
     docker exec -d e2ec-ps1 sh -c "sleep 1; touch /tmp/execd-marker" && sleep 3 && docker exec e2ec-ps1 test -f /tmp/execd-marker'
   check "exec -it sizes the TTY to the client's terminal" bash -c "
@@ -165,14 +165,15 @@ container_cases() {
   known "README: commit answers 501" "commit creates an image" bash -c 'docker commit e2ec-ps1 e2ec-img 2>&1 | grep -qv "not supported by d2k"'
   known "README: update answers 501" "update changes resources live" bash -c 'docker update --memory 128m e2ec-ps1 2>&1 | grep -qv "not supported by d2k"'
 
-  # cp: into a created (not started) container works; into/from a started one is 501
+  # cp: into a created (not started) container works, as into/from a started one
   docker create --name e2ec-cp busybox sleep 3600 >/dev/null
   printf hello >"$WORKDIR/cp-in.txt"
   check "cp into a not-yet-started container" bash -c "
     docker cp $WORKDIR/cp-in.txt e2ec-cp:/tmp/cp-in.txt && docker start e2ec-cp >/dev/null && sleep 2 &&
     [ \"\$(docker exec e2ec-cp cat /tmp/cp-in.txt)\" = hello ]"
-  known "README: cp into a started container answers 501" "cp into a started container" bash -c "docker cp $WORKDIR/cp-in.txt e2ec-cp:/tmp/cp-in2.txt 2>&1 | grep -qv 'not supported by d2k'"
-  known "README: cp from a container answers 501" "cp from a container" bash -c "docker cp e2ec-cp:/tmp/cp-in.txt $WORKDIR/cp-out.txt 2>&1 | grep -qv 'not supported by d2k'"
+  check "cp into a started container" bash -c "
+    docker cp $WORKDIR/cp-in.txt e2ec-cp:/tmp/cp-in2.txt && [ \"\$(docker exec e2ec-cp cat /tmp/cp-in2.txt)\" = hello ]"
+  check "cp from a container" bash -c "docker cp e2ec-cp:/tmp/cp-in2.txt $WORKDIR/cp-out.txt && diff $WORKDIR/cp-in.txt $WORKDIR/cp-out.txt"
 
   # prune (known)
   known "README: container prune answers 501" "container prune" bash -c 'docker container prune -f 2>&1 | grep -qv "not supported by d2k"'

@@ -41,7 +41,7 @@ d2k runs in one of two modes, controlled by the `D2K_SWARM_MODE` environment var
 | `docker network create` | Synthetic (namespace network is flat) |
 | `docker pull` | Acknowledged — Kubernetes pulls at schedule time |
 | `docker logs` | Kubernetes pod log stream |
-| `docker exec` | Kubernetes pod exec via SPDY. As in Docker, refused (409) while the container is not running or is restarting |
+| `docker exec` | Kubernetes pod exec via SPDY. As in Docker, refused (409) while the container is not running or is restarting. `-e` needs `env` in the image, and `-w` needs `sh`; `-u` and `--privileged` are refused. The command and its `-e` values are part of the Kubernetes API request's URL, which API server audit logs record |
 | `docker stats` | Kubernetes metrics API (falls back to zeroes if unavailable) |
 | `docker events` | Kubernetes resource watch + event history |
 | `--gpus all` / `--gpus N` | Pod resource limits via device plugin (opt-in) |
@@ -488,9 +488,11 @@ d2k stores no images: the kubelet pulls the image when a container starts. `dock
 
 ### Container operations
 
-These answer `501 Not Implemented`: `docker kill`, `docker pause` and `docker unpause`, `docker top`, `docker update`, `docker export`, `docker diff`, `docker container prune`, and `docker cp` out of a container (`docker cp ctr:/path .`). Use `docker stop`, `docker rm` and re-create the container instead.
+These answer `501 Not Implemented`: `docker kill`, `docker pause` and `docker unpause`, `docker top`, `docker update`, `docker export`, `docker diff`, and `docker container prune`. Use `docker stop`, `docker rm` and re-create the container instead.
 
-`docker cp` into a container works for files, before the container starts (`docker create`, then `docker cp`, then `docker start`), as compose does for secrets and configs: d2k mounts each file at its path from a Secret. A started container refuses it. d2k never sees the image's files, so it can't tell whether a destination is an existing directory. Name the file's full path (`docker cp app.conf ctr:/etc/app/app.conf`): a destination ending in `/` fails with "no such directory", and `docker cp app.conf ctr:/etc/app` mounts the file at `/etc/app` itself; if that is a directory in the image, the container fails to start, and `docker inspect` shows why in `State.Error`.
+`docker cp` to and from a running container runs the `tar` of its image, as `kubectl cp` does; an image without `tar` answers `501`. Files copied outside a volume are lost when the container's pod is replaced. A container that isn't running can't be copied from.
+
+`docker cp` into a container that hasn't started (`docker create`, then `docker cp`, then `docker start`) works for files, up to 1 MiB in total, as compose does for secrets and configs: d2k mounts each file read-only at its path from a Secret. d2k doesn't see the image's files before the container runs, so it can't tell whether a destination is an existing directory. Name the file's full path (`docker cp app.conf ctr:/etc/app/app.conf`): a destination ending in `/` fails with "no such directory", and `docker cp app.conf ctr:/etc/app` mounts the file at `/etc/app` itself; if that is a directory in the image, the container fails to start, and `docker inspect` shows why in `State.Error`.
 
 ### Advanced networking
 
